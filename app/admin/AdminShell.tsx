@@ -37,14 +37,24 @@ const MENU: MenuItem[] = [
   { path: '/admin/site', icon: GlobeIcon, label: 'Site Público' },
 ];
 
+// A contabilista só precisa da parte financeira — vê um menu reduzido e fica
+// confinada a estas secções (ver guarda de acesso mais abaixo).
+const MENU_CONTABILISTA: MenuItem[] = [
+  { path: '/admin/despesas', icon: Receipt, label: 'Despesas/Faturas' },
+  { path: '/admin/receitas', icon: TrendingUp, label: 'Receitas' },
+  { path: '/admin/contabilidade', icon: Calculator, label: 'Contabilidade' },
+  { path: '/admin/fornecedores', icon: Truck, label: 'Fornecedores' },
+];
+
 export default function AdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const isLoginPage = pathname === '/admin/login';
+  const isLoginPage = pathname === '/admin/login' || pathname === '/admin/definir-password';
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isContabilista, setIsContabilista] = useState(false);
   const [checkingSession, setCheckingSession] = useState(true);
   const [emailsNaoLidos, setEmailsNaoLidos] = useState(0);
   const [permissaoNotificacao, setPermissaoNotificacao] = useState<NotificationPermission | null>(null);
@@ -62,17 +72,25 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
       setSession(currentSession);
       if (!currentSession) {
         setIsAdmin(false);
+        setIsContabilista(false);
         setCheckingSession(false);
         if (!isLoginPage) router.replace('/admin/login');
         return;
       }
       const { data: perfil } = await supabase.from('perfis').select('tipo').eq('id', currentSession.user.id).single();
       const admin = perfil?.tipo === 'admin';
+      const contabilista = perfil?.tipo === 'contabilista';
       setIsAdmin(admin);
+      setIsContabilista(contabilista);
       setCheckingSession(false);
-      if (!admin && !isLoginPage) {
+      if (!admin && !contabilista && !isLoginPage) {
         await supabase.auth.signOut();
         router.replace('/admin/login');
+        return;
+      }
+      if (contabilista && !isLoginPage) {
+        const permitido = MENU_CONTABILISTA.some((m) => pathname === m.path || pathname?.startsWith(m.path));
+        if (!permitido) router.replace('/admin/despesas');
       }
     }
     getSessionComLimite().then((resultado) => {
@@ -95,7 +113,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
       checarAcesso(newSession);
     });
     return () => listener.subscription.unsubscribe();
-  }, [isLoginPage, router]);
+  }, [isLoginPage, pathname, router]);
 
   useEffect(() => {
     if (typeof Notification !== 'undefined') setPermissaoNotificacao(Notification.permission);
@@ -146,11 +164,12 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
     else setCollapsed((c) => !c);
   }
 
-  const currentLabel = MENU.find((m) => pathname === m.path || (m.path !== '/admin' && pathname?.startsWith(m.path)))?.label || 'Backoffice';
+  const menuAtivo = isContabilista ? MENU_CONTABILISTA : MENU;
+  const currentLabel = menuAtivo.find((m) => pathname === m.path || (m.path !== '/admin' && pathname?.startsWith(m.path)))?.label || 'Backoffice';
 
   if (isLoginPage) return <>{children}</>;
 
-  if (checkingSession || !session || !isAdmin) {
+  if (checkingSession || !session || (!isAdmin && !isContabilista)) {
     return <div className="min-h-screen bg-sand-50 flex items-center justify-center text-ink-400 text-sm">A verificar sessão...</div>;
   }
 
@@ -184,7 +203,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
         </div>
 
         <nav className="flex-1 p-2.5 space-y-0.5 overflow-y-auto">
-          {MENU.map((item) => {
+          {menuAtivo.map((item) => {
             const active = pathname === item.path || (item.path !== '/admin' && pathname?.startsWith(item.path));
             const Icon = item.icon;
             return (

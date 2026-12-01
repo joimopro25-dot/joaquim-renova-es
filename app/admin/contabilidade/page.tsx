@@ -3,9 +3,10 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../../../lib/supabase';
 import { formatMoney } from '../../../lib/format';
-import { Upload, Trash2, Paperclip, Send, FileSpreadsheet, Check } from 'lucide-react';
+import { Upload, Trash2, Paperclip, Send, FileSpreadsheet, Check, UserPlus, FileText } from 'lucide-react';
 
 type Extrato = { id: string; mes: string; nome_ficheiro: string; ficheiro_url: string };
+type DocumentoGeral = { id: string; descricao: string | null; nome_ficheiro: string; url: string; enviado_por_tipo: string; criado_em: string };
 
 function mesAtual() {
   const hoje = new Date();
@@ -164,6 +165,68 @@ export default function ContabilidadePage() {
   const [ivaDataPagamento, setIvaDataPagamento] = useState(() => new Date().toISOString().slice(0, 10));
   const [aGuardarIva, setAGuardarIva] = useState(false);
 
+  const [souAdmin, setSouAdmin] = useState(false);
+  const [emailContabilista, setEmailContabilista] = useState('');
+  const [aConvidarContabilista, setAConvidarContabilista] = useState(false);
+  const [documentos, setDocumentos] = useState<DocumentoGeral[]>([]);
+  const [aEnviarDocumento, setAEnviarDocumento] = useState(false);
+
+  useEffect(() => {
+    async function carregarPerfil() {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data: perfil } = await supabase.from('perfis').select('tipo').eq('id', user.id).single();
+      setSouAdmin(perfil?.tipo === 'admin');
+    }
+    carregarPerfil();
+  }, []);
+
+  async function carregarDocumentos() {
+    const { data } = await supabase.from('contabilidade_documentos').select('id, descricao, nome_ficheiro, url, enviado_por_tipo, criado_em').order('criado_em', { ascending: false });
+    setDocumentos(data || []);
+  }
+
+  useEffect(() => { carregarDocumentos(); }, []);
+
+  async function convidarContabilista(e: React.FormEvent) {
+    e.preventDefault();
+    if (!emailContabilista.trim()) return;
+    setAConvidarContabilista(true);
+    const { data: sessao } = await supabase.auth.getSession();
+    const resp = await fetch('/api/contabilidade/convidar', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${sessao.session?.access_token}` },
+      body: JSON.stringify({ email: emailContabilista.trim() }),
+    });
+    const json = await resp.json();
+    setAConvidarContabilista(false);
+    if (!resp.ok) { alert('Erro ao enviar convite: ' + json.error); return; }
+    alert(json.reenviado ? 'Já tinha conta — foi enviado um link para repor a password.' : 'Convite enviado com sucesso!');
+    setEmailContabilista('');
+  }
+
+  async function enviarDocumento(e: React.ChangeEvent<HTMLInputElement>) {
+    const ficheiro = e.target.files?.[0];
+    if (!ficheiro) return;
+    setAEnviarDocumento(true);
+    const path = `gerais/${Date.now()}-${ficheiro.name}`;
+    const { error: uploadError } = await supabase.storage.from('contabilidade-docs').upload(path, ficheiro);
+    if (uploadError) { alert('Erro ao enviar: ' + uploadError.message); setAEnviarDocumento(false); return; }
+    const url = supabase.storage.from('contabilidade-docs').getPublicUrl(path).data.publicUrl;
+    await supabase.from('contabilidade_documentos').insert([{
+      nome_ficheiro: ficheiro.name, url, enviado_por_tipo: souAdmin ? 'admin' : 'contabilista',
+    }]);
+    setAEnviarDocumento(false);
+    e.target.value = '';
+    carregarDocumentos();
+  }
+
+  async function removerDocumento(id: string) {
+    if (!confirm('Remover este documento?')) return;
+    await supabase.from('contabilidade_documentos').delete().eq('id', id);
+    carregarDocumentos();
+  }
+
   async function carregar() {
     setLoading(true);
     const inicio = `${mes}-01`;
@@ -310,6 +373,45 @@ export default function ContabilidadePage() {
       <div className="flex items-center gap-3 mb-6">
         <label className="text-sm text-ink-600">Mês:</label>
         <input type="month" value={mes} onChange={(e) => setMes(e.target.value)} className="input w-48" />
+      </div>
+
+      {souAdmin && (
+        <div className="card p-6 mb-6">
+          <h2 className="font-semibold text-ink-700 mb-2 flex items-center gap-2"><UserPlus size={16} /> Acesso da Contabilista ao Backoffice</h2>
+          <p className="text-xs text-ink-400 mb-4">Dá-lhe um login próprio para entrar aqui e gerir Despesas, Receitas, Contabilidade e Fornecedores — pode editar tudo.</p>
+          <form onSubmit={convidarContabilista} className="flex gap-2">
+            <input type="email" placeholder="Email da contabilista" value={emailContabilista} onChange={(e) => setEmailContabilista(e.target.value)} className="input flex-1" required />
+            <button disabled={aConvidarContabilista} className="btn-primary disabled:opacity-60">
+              {aConvidarContabilista ? 'A enviar...' : 'Enviar Convite'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      <div className="card p-6 mb-6">
+        <h2 className="font-semibold text-ink-700 mb-2 flex items-center gap-2"><FileText size={16} /> Documentos Gerais</h2>
+        <p className="text-xs text-ink-400 mb-4">Documentos que não pertencem a uma despesa/receita específica (ex: contratos, declarações, comprovativos soltos). Visível para ti e para a contabilista.</p>
+        <label className="btn-primary bg-sand-200 text-ink-700 hover:bg-sand-100 cursor-pointer mb-4 inline-flex">
+          <Upload size={16} /> {aEnviarDocumento ? 'A enviar...' : 'Enviar Documento'}
+          <input type="file" className="hidden" onChange={enviarDocumento} disabled={aEnviarDocumento} />
+        </label>
+        {documentos.length === 0 ? (
+          <p className="text-sm text-ink-400 text-center py-2">Ainda sem documentos.</p>
+        ) : (
+          <div className="space-y-2">
+            {documentos.map((d) => (
+              <div key={d.id} className="flex items-center justify-between gap-3 p-3 border border-sand-200 rounded-lg text-sm">
+                <a href={d.url} target="_blank" rel="noreferrer" className="text-brand-600 hover:underline flex items-center gap-1.5 min-w-0">
+                  <Paperclip size={14} className="shrink-0" /> <span className="truncate">{d.nome_ficheiro}</span>
+                </a>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="text-xs text-ink-400">{d.enviado_por_tipo === 'admin' ? 'Tu' : 'Contabilista'} · {new Date(d.criado_em).toLocaleDateString('pt-PT')}</span>
+                  {souAdmin && <button onClick={() => removerDocumento(d.id)} className="text-ink-300 hover:text-red-600"><Trash2 size={14} /></button>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="card p-6 mb-6">
